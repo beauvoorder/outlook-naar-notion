@@ -3,10 +3,17 @@
 Deze repository bevat de Outlook-add-in (GitHub Pages) en de Cloudflare Worker API (map `worker/`).
 
 ## Wat deze versie doet
-- Leest onderwerp, afzender, datum, tekstinhoud en gewone bestandsbijlagen van de geopende e-mail via Office.js.
+- Leest onderwerp, afzender, item-aanmaaktijd, tekstinhoud en gewone bestandsbijlagen van de geopende e-mail via Office.js.
 - Verstuurt die gegevens pas na een bewuste klik op **Verzenden naar Notion**.
 - De Worker uploadt bijlagen naar Notion en maakt één rij in de bestaande database **Email inbox**.
-- Dubbele import van hetzelfde Outlook-ID wordt herkend.
+- Dubbele import van hetzelfde Outlook-bericht wordt herkend.
+- De bijlagen gaan als multipart/form-data naar de Worker; ze worden niet als grote Base64-JSON-payload verpakt.
+
+## Beperkingen van de eerste versie
+- Maximaal 10 bestanden, 8 MiB per bestand en 15 MiB totaal.
+- Alleen normale Base64-bestandsbijlagen. Cloudbijlagen/OneDrive-links en Outlook-itembijlagen zijn niet rechtstreeks ondersteund.
+- Outlook levert via deze Office.js-eigenschap `dateTimeCreated` (aanmaaktijd van het item), niet een gegarandeerde ontvangsttijd.
+- E-mailbody wordt als platte tekst opgeslagen; ingewikkelde HTML-opmaak en tabellen worden niet behouden.
 
 ## Beveiliging
 - Zet NOOIT Notion API tokens of `APP_SHARED_SECRET` in deze repository.
@@ -14,7 +21,6 @@ Deze repository bevat de Outlook-add-in (GitHub Pages) en de Cloudflare Worker A
 - De persoonlijke toegangssleutel wordt door de gebruiker in het Outlook-paneel ingevoerd en blijft alleen in het geheugen van het paneel.
 - De eerste versie gebruikt een persoonlijk gedeeld geheim als Worker-authenticatie. Dit is bedoeld voor persoonlijk gebruik; deel de sleutel niet.
 - Origin-controle is aanvullende bescherming, geen vervanging van de bearer sleutel.
-- Bijlagen: maximaal 10 stuks, maximaal 8 MiB per bestand en 15 MiB totaal in de huidige add-in.
 
 ## GitHub Pages
 Publiceer vanuit branch `main`, map `/ (root)`.
