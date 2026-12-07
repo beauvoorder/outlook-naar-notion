@@ -1,6 +1,6 @@
 /* Naar Notion - Outlook add-in
- * Leest e-mailtekst en gewone bestandsbijlagen via Office.js.
- * Verstuurt pas na een bewuste klik naar de beveiligde Worker.
+ * Leest e-mailtekst en bestandsbijlagen via Office.js.
+ * Verstuurt uitsluitend na expliciete klik naar de beveiligde Cloudflare Worker.
  */
 (() => {
   const $ = (id) => document.getElementById(id);
@@ -21,28 +21,58 @@
     });
   }
 
-  async function getAttachmentFile(attachment) {
-    const value = await officeAsync((callback) =>
+  function mimeTypeFromName(name) {
+    const ext = (String(name || "").split(".").pop() || "").toLowerCase();
+    const types = {
+      pdf: "application/pdf",
+      doc: "application/msword",
+      docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      xls: "application/vnd.ms-excel",
+      xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      ppt: "application/vnd.ms-powerpoint",
+      pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      csv: "text/csv",
+      txt: "text/plain",
+      rtf: "application/rtf",
+      html: "text/html",
+      htm: "text/html",
+      xml: "application/xml",
+      json: "application/json",
+      zip: "application/zip",
+      png: "image/png",
+      jpg: "image/jpeg",
+      jpeg: "image/jpeg",
+      gif: "image/gif",
+      webp: "image/webp",
+      tif: "image/tiff",
+      tiff: "image/tiff",
+      bmp: "image/bmp",
+      eml: "message/rfc822",
+      ics: "text/calendar"
+    };
+    return types[ext] || "application/octet-stream";
+  }
+
+  function attachmentContent(attachment) {
+    return officeAsync((callback) =>
       currentItem.getAttachmentContentAsync(attachment.id, callback)
-    );
-
-    const format = String(value?.format || "").toLowerCase();
-    if (format !== "base64") {
-      const reason = format === "url"
-        ? "Dit is een cloudbijlage/OneDrive-link. Outlook geeft hiervoor een URL in plaats van bestandsinhoud."
-        : "Dit bijlagetype wordt niet als gewone bestandsinhoud aangeboden (formaat: " + (format || "onbekend") + ").";
-      throw new Error("Bijlage '" + attachment.name + "' kan niet rechtstreeks worden geüpload. " + reason);
-    }
-
-    const binary = atob(value.content);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-
-    return new File(
-      [bytes],
-      attachment.name || "bijlage",
-      { type: attachment.contentType || "application/octet-stream" }
-    );
+    ).then((value) => {
+      if (!value || typeof value.content !== "string") {
+        throw new Error("Geen leesbare inhoud voor bijlage: " + attachment.name);
+      }
+      const format = String(value.format || "").toLowerCase();
+      if (format !== "base64") {
+        if (format === "url") {
+          throw new Error("De bijlage '" + attachment.name + "' is een cloudlink. Outlook geeft hiervoor geen bestandinhoud door.");
+        }
+        throw new Error("De bijlage '" + attachment.name + "' is geen normaal bestand (formaat: " + (format || "onbekend") + ").");
+      }
+      return {
+        name: attachment.name || "bijlage",
+        contentType: mimeTypeFromName(attachment.name),
+        content: value.content
+      };
+    });
   }
 
   async function loadEmail() {
@@ -52,6 +82,11 @@
     }
 
     await new Promise((resolve) => Office.onReady(resolve));
+    if (Office.context.host !== Office.HostType.Outlook) {
+      status("Deze add-in moet vanuit Outlook worden geopend.");
+      return;
+    }
+
     currentItem = Office.context.mailbox?.item;
     if (!currentItem) {
       status("Geen e-mail geselecteerd.", "Open eerst een e-mail en start Naar Notion opnieuw.");
@@ -66,7 +101,7 @@
 
     currentAttachments = Array.from(currentItem.attachments || []);
     $("attachments").textContent = currentAttachments.length
-      ? currentAttachments.map(a => a.name).join(", ")
+      ? currentAttachments.filter(a => !a.isInline).map(a => a.name).join(", ") || "Alleen inline afbeeldingen"
       : "Geen bijlagen";
 
     $("sendButton").disabled = false;
@@ -97,43 +132,47 @@
         currentItem.body.getAsync(Office.CoercionType.Text, callback)
       );
 
-      const form = new FormData();
+      const attachments = [];
       let totalBytes = 0;
-      let includedAttachments = 0;
+      const fileAttachments = currentAttachments.filter(a => !a.isInline);
+      if (fileAttachments.length > 10) {
+        throw new Error("Deze eerste versie ondersteunt maximaal 10 gewone bijlagen per e-mail.");
+      }
 
-      for (const attachment of currentAttachments) {
-        if (attachment.isInline) continue;
-        const file = await getAttachmentFile(attachment);
-        totalBytes += file.size;
-        if (file.size > 8 * 1024 * 1024 || totalBytes > 15 * 1024 * 1024) {
-          throw new Error("De bijlagen zijn te groot voor deze eerste versie (maximum 8 MB per bestand en 15 MB totaal).");
+      for (const attachment of fileAttachments) {
+        const file = await attachmentContent(attachment);
+        const byteLength = Math.floor(file.content.length * 3 / 4);
+        totalBytes += byteLength;
+        if (byteLength > 3 * 1024 * 1024 || totalBytes > 4 * 1024 * 1024) {
+          throw new Error("De bijlagen zijn te groot voor de gratis eerste versie. Limiet: 3 MB per bestand en 4 MB samen.");
         }
-        form.append("attachments", file, file.name);
-        includedAttachments++;
+        attachments.push(file);
       }
 
       const messageId = currentItem.internetMessageId || currentItem.itemId || "";
       if (!messageId) throw new Error("Outlook heeft geen bericht-ID teruggegeven.");
 
-      const metadata = {
+      const created = currentItem.dateTimeCreated instanceof Date
+        ? currentItem.dateTimeCreated
+        : new Date(currentItem.dateTimeCreated || Date.now());
+
+      const payload = {
         messageId,
         subject: currentItem.subject || "(geen onderwerp)",
         senderName: currentItem.from?.displayName || "",
         senderAddress: currentItem.from?.emailAddress || "",
-        itemCreatedAt: currentItem.dateTimeCreated
-          ? new Date(currentItem.dateTimeCreated).toISOString()
-          : new Date().toISOString(),
+        receivedAt: created.toISOString(),
         bodyText: String(bodyText || ""),
-        attachmentCount: includedAttachments
+        attachments
       };
-      form.append("metadata", JSON.stringify(metadata));
 
       const response = await fetch(endpoint + "/api/import", {
         method: "POST",
         headers: {
+          "Content-Type": "application/json",
           "Authorization": "Bearer " + accessKey
         },
-        body: form
+        body: JSON.stringify(payload)
       });
 
       const result = await response.json().catch(() => ({}));
@@ -143,9 +182,9 @@
 
       status(
         result.duplicate ? "Deze e-mail stond al in Notion." : "E-mail succesvol naar Notion verzonden.",
-        result.url ? "Notion-pagina: " + result.url : "De Notion-pagina is aangemaakt."
+        result.url ? "Notion-pagina: " + result.url : (result.uploadedAttachments || 0) + " bijlage(n) toegevoegd."
       );
-      $("sendButton").textContent = result.duplicate ? "Al opgeslagen" : "Opgeslagen in Notion";
+      $("sendButton").textContent = result.duplicate ? "Reeds opgeslagen" : "Opgeslagen in Notion";
       $("accessKey").value = "";
     } catch (error) {
       status("Verzenden is mislukt.", error.message || String(error));
