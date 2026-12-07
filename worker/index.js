@@ -1,8 +1,8 @@
-const NOTION_VERSION = "2026-03-11";
+const NOTION_API_VERSION = "2026-03-11";
 const DATA_SOURCE_ID = "42fa62a4-cecc-8080-8232-000b8796a0a4";
 const ALLOWED_ORIGIN = "https://beauvoorder.github.io";
-const MAX_TOTAL_BYTES = 15 * 1024 * 1024;
-const MAX_FILE_BYTES = 8 * 1024 * 1024;
+const MAX_FILE_BYTES = 3 * 1024 * 1024;
+const MAX_TOTAL_FILE_BYTES = 4 * 1024 * 1024;
 
 function cors(origin) {
   return {
@@ -25,20 +25,19 @@ function constantTimeEqual(a, b) {
   for (let i = 0; i < a.length; i++) mismatch |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return mismatch === 0;
 }
-async function notionRequest(path, token, body) {
+async function notionRequest(path, token, body, method = "POST") {
   const response = await fetch("https://api.notion.com/v1" + path, {
-    method: "POST",
+    method,
     headers: {
       "Authorization": "Bearer " + token,
-      "Notion-Version": NOTION_VERSION,
+      "Notion-Version": NOTION_API_VERSION,
       "Content-Type": "application/json"
     },
-    body: JSON.stringify(body)
+    body: body === undefined ? undefined : JSON.stringify(body)
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    const message = data.message || data.error || ("Notion API HTTP " + response.status);
-    throw new Error(message);
+    throw new Error(data.message || data.error || ("Notion API HTTP " + response.status));
   }
   return data;
 }
@@ -49,29 +48,37 @@ function richText(value) {
 function textBlocks(text) {
   const value = String(text || "").replace(/\r/g, "").trim();
   if (!value) return [];
-  const paragraphs = value.split(/\n{2,}/).slice(0, 60);
-  return paragraphs.map(p => ({
-    object: "block",
-    type: "paragraph",
-    paragraph: { rich_text: richText(p.slice(0, 2000)) }
-  })).filter(b => b.paragraph.rich_text.length);
+  const output = [];
+  const paragraphs = value.split(/\n{2,}/);
+  for (const paragraph of paragraphs) {
+    for (let offset = 0; offset < paragraph.length; offset += 1800) {
+      output.push({
+        object: "block",
+        type: "paragraph",
+        paragraph: { rich_text: richText(paragraph.slice(offset, offset + 1800)) }
+      });
+      if (output.length >= 80) return output;
+    }
+  }
+  return output;
 }
 async function uploadToNotion(file, token) {
   const create = await notionRequest("/file_uploads", token, {
     mode: "single_part",
     filename: file.name,
-    content_type: file.type || "application/octet-stream"
+    content_type: file.contentType || "application/octet-stream"
   });
-
-  const uploadForm = new FormData();
-  uploadForm.append("file", file, file.name);
+  const binary = atob(file.content);
+  const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
+  const form = new FormData();
+  form.append("file", new File([bytes], file.name, { type: file.contentType || "application/octet-stream" }));
   const send = await fetch("https://api.notion.com/v1/file_uploads/" + create.id + "/send", {
     method: "POST",
     headers: {
       "Authorization": "Bearer " + token,
-      "Notion-Version": NOTION_VERSION
+      "Notion-Version": NOTION_API_VERSION
     },
-    body: uploadForm
+    body: form
   });
   const result = await send.json().catch(() => ({}));
   if (!send.ok || result.status !== "uploaded") {
@@ -95,8 +102,7 @@ export default {
     if (origin !== ALLOWED_ORIGIN) {
       return json({ error: "Ongeldige herkomst." }, 403, origin);
     }
-    const auth = request.headers.get("Authorization") || "";
-    const supplied = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+    const supplied = (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
     if (!constantTimeEqual(supplied, env.APP_SHARED_SECRET || "")) {
       return json({ error: "Niet geautoriseerd. Controleer de persoonlijke toegangssleutel." }, 401, origin);
     }
@@ -104,31 +110,19 @@ export default {
       return json({ error: "De Notion API-sleutel is niet ingesteld op de Worker." }, 500, origin);
     }
 
+    const contentLength = Number(request.headers.get("Content-Length") || 0);
+    if (contentLength > 7 * 1024 * 1024) {
+      return json({ error: "De aanvraag is te groot voor de gratis eerste versie." }, 413, origin);
+    }
+
     try {
-      const form = await request.formData();
-      const rawMetadata = form.get("metadata");
-      if (typeof rawMetadata !== "string") {
-        return json({ error: "Metadata ontbreekt." }, 400, origin);
-      }
-      const payload = JSON.parse(rawMetadata);
+      const payload = await request.json();
       const required = ["messageId", "subject", "senderAddress"];
       for (const field of required) {
         if (!payload[field]) return json({ error: "Ontbrekend veld: " + field }, 400, origin);
       }
-
-      const files = form.getAll("attachments").filter(value => value instanceof File);
-      if (files.length > 10) return json({ error: "Maximaal 10 bijlagen per e-mail in deze versie." }, 413, origin);
-
-      let totalBytes = 0;
-      for (const file of files) {
-        totalBytes += file.size;
-        if (file.size > MAX_FILE_BYTES) {
-          return json({ error: "Bijlage overschrijdt de limiet van 8 MB: " + file.name }, 413, origin);
-        }
-      }
-      if (totalBytes > MAX_TOTAL_BYTES) {
-        return json({ error: "Bijlagen overschrijden samen de limiet van 15 MB." }, 413, origin);
-      }
+      const attachments = Array.isArray(payload.attachments) ? payload.attachments : [];
+      if (attachments.length > 10) return json({ error: "Maximaal 10 bijlagen per e-mail." }, 413, origin);
 
       // Idempotency: voorkom dubbele databasepagina's voor hetzelfde Outlook-bericht.
       const existing = await notionRequest("/data_sources/" + DATA_SOURCE_ID + "/query", env.NOTION_API_KEY, {
@@ -147,7 +141,14 @@ export default {
       }
 
       const uploaded = [];
-      for (const file of files) {
+      let totalBytes = 0;
+      for (const file of attachments) {
+        if (!file.name || !file.content) continue;
+        const approxBytes = Math.floor(file.content.length * 3 / 4);
+        totalBytes += approxBytes;
+        if (approxBytes > MAX_FILE_BYTES || totalBytes > MAX_TOTAL_FILE_BYTES) {
+          throw new Error("Bijlagen overschrijden de limiet van 3 MB per bestand en 4 MB samen.");
+        }
         uploaded.push(await uploadToNotion(file, env.NOTION_API_KEY));
       }
 
@@ -156,7 +157,7 @@ export default {
         "Afzender": { rich_text: richText(
           (payload.senderName ? payload.senderName + " " : "") + "<" + payload.senderAddress + ">"
         ) },
-        "Datum": { date: { start: payload.itemCreatedAt || new Date().toISOString() } },
+        "Datum": { date: { start: payload.receivedAt || new Date().toISOString() } },
         "Outlook ID": { rich_text: richText(payload.messageId) }
       };
       if (uploaded.length) {
@@ -169,11 +170,10 @@ export default {
         };
       }
 
-      const children = textBlocks(payload.bodyText);
       const page = await notionRequest("/pages", env.NOTION_API_KEY, {
         parent: { type: "data_source_id", data_source_id: DATA_SOURCE_ID },
         properties,
-        children
+        children: textBlocks(payload.bodyText)
       });
 
       return json({
