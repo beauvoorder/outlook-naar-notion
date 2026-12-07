@@ -1,0 +1,24 @@
+name: Validate Naar Notion add-in
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Validate Outlook taskpane JavaScript
+        run: node --check taskpane.js
+      - name: Validate Cloudflare Worker JavaScript
+        run: node --input-type=module --check < worker/index.js
+      - name: Validate Outlook manifest XML
+        run: python -c "import xml.etree.ElementTree as ET; ET.parse('manifest.xml'); print('manifest.xml is valid XML')"
