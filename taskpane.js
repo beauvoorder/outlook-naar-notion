@@ -185,7 +185,6 @@
         result.url ? "Notion-pagina: " + result.url : (result.uploadedAttachments || 0) + " bijlage(n) toegevoegd."
       );
       $("sendButton").textContent = result.duplicate ? "Reeds opgeslagen" : "Opgeslagen in Notion";
-      $("accessKey").value = "";
     } catch (error) {
       status("Verzenden is mislukt.", error.message || String(error));
       $("sendButton").textContent = "Opnieuw proberen";
