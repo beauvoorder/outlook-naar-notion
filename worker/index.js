@@ -1,6 +1,8 @@
 const NOTION_VERSION = "2026-03-11";
 const DATA_SOURCE_ID = "42fa62a4-cecc-8080-8232-000b8796a0a4";
 const ALLOWED_ORIGIN = "https://beauvoorder.github.io";
+const MAX_TOTAL_BYTES = 15 * 1024 * 1024;
+const MAX_FILE_BYTES = 8 * 1024 * 1024;
 
 function cors(origin) {
   return {
@@ -23,15 +25,15 @@ function constantTimeEqual(a, b) {
   for (let i = 0; i < a.length; i++) mismatch |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return mismatch === 0;
 }
-async function notionRequest(path, token, body, method = "POST") {
+async function notionRequest(path, token, body) {
   const response = await fetch("https://api.notion.com/v1" + path, {
-    method,
+    method: "POST",
     headers: {
       "Authorization": "Bearer " + token,
       "Notion-Version": NOTION_VERSION,
       "Content-Type": "application/json"
     },
-    body: body === undefined ? undefined : JSON.stringify(body)
+    body: JSON.stringify(body)
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
@@ -58,20 +60,18 @@ async function uploadToNotion(file, token) {
   const create = await notionRequest("/file_uploads", token, {
     mode: "single_part",
     filename: file.name,
-    content_type: file.contentType || "application/octet-stream"
+    content_type: file.type || "application/octet-stream"
   });
-  const binary = atob(file.content);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-  const form = new FormData();
-  form.append("file", new File([bytes], file.name, { type: file.contentType || "application/octet-stream" }));
+
+  const uploadForm = new FormData();
+  uploadForm.append("file", file, file.name);
   const send = await fetch("https://api.notion.com/v1/file_uploads/" + create.id + "/send", {
     method: "POST",
     headers: {
       "Authorization": "Bearer " + token,
       "Notion-Version": NOTION_VERSION
     },
-    body: form
+    body: uploadForm
   });
   const result = await send.json().catch(() => ({}));
   if (!send.ok || result.status !== "uploaded") {
@@ -105,13 +105,30 @@ export default {
     }
 
     try {
-      const payload = await request.json();
+      const form = await request.formData();
+      const rawMetadata = form.get("metadata");
+      if (typeof rawMetadata !== "string") {
+        return json({ error: "Metadata ontbreekt." }, 400, origin);
+      }
+      const payload = JSON.parse(rawMetadata);
       const required = ["messageId", "subject", "senderAddress"];
       for (const field of required) {
         if (!payload[field]) return json({ error: "Ontbrekend veld: " + field }, 400, origin);
       }
-      const attachments = Array.isArray(payload.attachments) ? payload.attachments : [];
-      if (attachments.length > 10) return json({ error: "Maximaal 10 bijlagen per e-mail in deze versie." }, 413, origin);
+
+      const files = form.getAll("attachments").filter(value => value instanceof File);
+      if (files.length > 10) return json({ error: "Maximaal 10 bijlagen per e-mail in deze versie." }, 413, origin);
+
+      let totalBytes = 0;
+      for (const file of files) {
+        totalBytes += file.size;
+        if (file.size > MAX_FILE_BYTES) {
+          return json({ error: "Bijlage overschrijdt de limiet van 8 MB: " + file.name }, 413, origin);
+        }
+      }
+      if (totalBytes > MAX_TOTAL_BYTES) {
+        return json({ error: "Bijlagen overschrijden samen de limiet van 15 MB." }, 413, origin);
+      }
 
       // Idempotency: voorkom dubbele databasepagina's voor hetzelfde Outlook-bericht.
       const existing = await notionRequest("/data_sources/" + DATA_SOURCE_ID + "/query", env.NOTION_API_KEY, {
@@ -130,12 +147,7 @@ export default {
       }
 
       const uploaded = [];
-      for (const file of attachments) {
-        if (!file.name || !file.content) continue;
-        const approxBytes = Math.floor(file.content.length * 3 / 4);
-        if (approxBytes > 8 * 1024 * 1024) {
-          throw new Error("Bijlage overschrijdt de limiet van 8 MB: " + file.name);
-        }
+      for (const file of files) {
         uploaded.push(await uploadToNotion(file, env.NOTION_API_KEY));
       }
 
@@ -144,7 +156,7 @@ export default {
         "Afzender": { rich_text: richText(
           (payload.senderName ? payload.senderName + " " : "") + "<" + payload.senderAddress + ">"
         ) },
-        "Datum": { date: { start: payload.receivedAt || new Date().toISOString() } },
+        "Datum": { date: { start: payload.itemCreatedAt || new Date().toISOString() } },
         "Outlook ID": { rich_text: richText(payload.messageId) }
       };
       if (uploaded.length) {
