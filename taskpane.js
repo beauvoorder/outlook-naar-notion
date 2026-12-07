@@ -1,6 +1,6 @@
 /* Naar Notion - Outlook add-in
- * Leest e-mailtekst en bijlagen via Office.js.
- * Verstuurt uitsluitend na expliciete klik naar de beveiligde Worker.
+ * Leest e-mailtekst en gewone bestandsbijlagen via Office.js.
+ * Verstuurt pas na een bewuste klik naar de beveiligde Worker.
  */
 (() => {
   const $ = (id) => document.getElementById(id);
@@ -21,20 +21,28 @@
     });
   }
 
-  function attachmentContent(attachment) {
-    return officeAsync((callback) =>
+  async function getAttachmentFile(attachment) {
+    const value = await officeAsync((callback) =>
       currentItem.getAttachmentContentAsync(attachment.id, callback)
-    ).then((value) => {
-      if (!value || typeof value.content !== "string") {
-        throw new Error("Geen leesbare inhoud voor bijlage: " + attachment.name);
-      }
-      // Office.js levert FileAttachment-content in Base64.
-      return {
-        name: attachment.name || "bijlage",
-        contentType: attachment.contentType || "application/octet-stream",
-        content: value.content
-      };
-    });
+    );
+
+    const format = String(value?.format || "").toLowerCase();
+    if (format !== "base64") {
+      const reason = format === "url"
+        ? "Dit is een cloudbijlage/OneDrive-link. Outlook geeft hiervoor een URL in plaats van bestandsinhoud."
+        : "Dit bijlagetype wordt niet als gewone bestandsinhoud aangeboden (formaat: " + (format || "onbekend") + ").";
+      throw new Error("Bijlage '" + attachment.name + "' kan niet rechtstreeks worden geüpload. " + reason);
+    }
+
+    const binary = atob(value.content);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+
+    return new File(
+      [bytes],
+      attachment.name || "bijlage",
+      { type: attachment.contentType || "application/octet-stream" }
+    );
   }
 
   async function loadEmail() {
@@ -89,41 +97,43 @@
         currentItem.body.getAsync(Office.CoercionType.Text, callback)
       );
 
-      const attachments = [];
+      const form = new FormData();
       let totalBytes = 0;
+      let includedAttachments = 0;
+
       for (const attachment of currentAttachments) {
         if (attachment.isInline) continue;
-        const item = await attachmentContent(attachment);
-        const byteLength = Math.floor(item.content.length * 3 / 4);
-        totalBytes += byteLength;
-        if (byteLength > 8 * 1024 * 1024 || totalBytes > 15 * 1024 * 1024) {
-          throw new Error("De bijlagen zijn samen te groot voor deze eerste versie (maximum 15 MB).");
+        const file = await getAttachmentFile(attachment);
+        totalBytes += file.size;
+        if (file.size > 8 * 1024 * 1024 || totalBytes > 15 * 1024 * 1024) {
+          throw new Error("De bijlagen zijn te groot voor deze eerste versie (maximum 8 MB per bestand en 15 MB totaal).");
         }
-        attachments.push(item);
+        form.append("attachments", file, file.name);
+        includedAttachments++;
       }
 
-      const messageId = currentItem.itemId || "";
+      const messageId = currentItem.internetMessageId || currentItem.itemId || "";
       if (!messageId) throw new Error("Outlook heeft geen bericht-ID teruggegeven.");
 
-      const payload = {
+      const metadata = {
         messageId,
         subject: currentItem.subject || "(geen onderwerp)",
         senderName: currentItem.from?.displayName || "",
         senderAddress: currentItem.from?.emailAddress || "",
-        receivedAt: currentItem.dateTimeCreated
+        itemCreatedAt: currentItem.dateTimeCreated
           ? new Date(currentItem.dateTimeCreated).toISOString()
           : new Date().toISOString(),
         bodyText: String(bodyText || ""),
-        attachments
+        attachmentCount: includedAttachments
       };
+      form.append("metadata", JSON.stringify(metadata));
 
       const response = await fetch(endpoint + "/api/import", {
         method: "POST",
         headers: {
-          "Content-Type": "application/json",
           "Authorization": "Bearer " + accessKey
         },
-        body: JSON.stringify(payload)
+        body: form
       });
 
       const result = await response.json().catch(() => ({}));
@@ -131,8 +141,11 @@
         throw new Error(result.error || ("Backendfout: HTTP " + response.status));
       }
 
-      status("E-mail succesvol naar Notion verzonden.", result.url ? "Notion-pagina: " + result.url : "De Notion-pagina is aangemaakt.");
-      $("sendButton").textContent = "Opgeslagen in Notion";
+      status(
+        result.duplicate ? "Deze e-mail stond al in Notion." : "E-mail succesvol naar Notion verzonden.",
+        result.url ? "Notion-pagina: " + result.url : "De Notion-pagina is aangemaakt."
+      );
+      $("sendButton").textContent = result.duplicate ? "Al opgeslagen" : "Opgeslagen in Notion";
       $("accessKey").value = "";
     } catch (error) {
       status("Verzenden is mislukt.", error.message || String(error));
