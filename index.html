@@ -13,18 +13,28 @@
       <img src="icon-64.png" alt="" width="34" height="34">
       <div><h1>Naar Notion</h1><p>Outlook → Notion</p></div>
     </div>
+
     <section class="card">
       <h2>Geselecteerde e-mail</h2>
       <p id="status" role="status">E-mailgegevens ophalen…</p>
       <dl>
         <dt>Onderwerp</dt><dd id="subject">—</dd>
         <dt>Afzender</dt><dd id="sender">—</dd>
-        <dt>Bericht-ID</dt><dd id="messageId">—</dd>
+        <dt>Bijlagen</dt><dd id="attachments">—</dd>
       </dl>
     </section>
+
+    <details class="settings" open>
+      <summary>Eenmalige verbindingsinstellingen</summary>
+      <label for="workerUrl">Worker-adres</label>
+      <input id="workerUrl" type="url" placeholder="https://naar-notion-api.<account>.workers.dev">
+      <label for="accessKey">Persoonlijke toegangssleutel</label>
+      <input id="accessKey" type="password" autocomplete="off" placeholder="Plak hier je eigen toegangssleutel">
+      <p class="note">De sleutel wordt niet in de websitecode opgeslagen. Hij blijft alleen in het geheugen van dit paneel zolang het open is.</p>
+    </details>
+
     <button id="sendButton" disabled>Verzenden naar Notion</button>
-    <p class="note">De Outlook-knop en berichtdetectie worden eerst getest. Verzenden wordt pas geactiveerd nadat de beveiligde Power Automate-koppeling is ingesteld.</p>
-    <p id="detail" class="detail"></p>
+    <p id="detail" class="detail">De beveiligde backend moet nog worden ingesteld.</p>
   </main>
   <script src="taskpane.js"></script>
 </body>
