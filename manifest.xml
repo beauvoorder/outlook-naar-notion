@@ -5,7 +5,7 @@
   xmlns:bt="http://schemas.microsoft.com/office/officeappbasictypes/1.0"
   xsi:type="MailApp">
   <Id>6d62b3e8-0a6e-4e8c-a7b1-7e2c6e0d9f41</Id>
-  <Version>1.0.0.0</Version>
+  <Version>1.1.0.0</Version>
   <ProviderName>Naar Notion</ProviderName>
   <DefaultLocale>nl-BE</DefaultLocale>
   <DisplayName DefaultValue="Naar Notion"/>
@@ -21,7 +21,7 @@
   </Hosts>
   <Requirements>
     <Sets>
-      <Set Name="Mailbox" MinVersion="1.5"/>
+      <Set Name="Mailbox" MinVersion="1.8"/>
     </Sets>
   </Requirements>
   <FormSettings>
@@ -40,7 +40,7 @@
                     xsi:type="VersionOverridesV1_0">
     <Requirements>
       <bt:Sets DefaultMinVersion="1.5">
-        <bt:Set Name="Mailbox"/>
+        <bt:Set Name="Mailbox" MinVersion="1.8"/>
       </bt:Sets>
     </Requirements>
     <Hosts>
