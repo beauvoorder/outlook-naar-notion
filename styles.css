@@ -1,0 +1,16 @@
+* { box-sizing: border-box; }
+body { margin: 0; padding: 18px; font-family: "Segoe UI", Arial, sans-serif; color: #242424; background: #f7f8fa; }
+.panel { max-width: 520px; margin: 0 auto; }
+.brand { display: flex; align-items: center; gap: 11px; margin-bottom: 20px; }
+.brand h1 { margin: 0; font-size: 21px; font-weight: 650; }
+.brand p { margin: 3px 0 0; color: #666; font-size: 12px; }
+.card { padding: 16px; background: white; border: 1px solid #e1e4e8; border-radius: 10px; }
+h2 { margin: 0 0 10px; font-size: 15px; }
+#status { color: #176b3a; font-size: 13px; line-height: 1.45; }
+dl { margin: 14px 0 0; }
+dt { margin-top: 12px; color: #666; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
+dd { margin: 3px 0 0; overflow-wrap: anywhere; font-size: 13px; }
+button { width: 100%; margin-top: 16px; padding: 11px 14px; border: 0; border-radius: 7px; color: white; background: #176bba; font-size: 14px; font-weight: 600; }
+button:disabled { background: #aab4bf; cursor: not-allowed; }
+.note, .detail { color: #666; font-size: 11px; line-height: 1.5; }
+.detail { color: #444; }
